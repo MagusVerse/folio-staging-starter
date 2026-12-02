@@ -1,0 +1,11 @@
+/* The starter page (FOLIO-17 section C, piece B): one line while it checks, then the app - or a plain refusal. Its own
+   colours, as the app's tokens are not loaded before the app is checked; light and dark by the system's setting. */
+:root { --bg: #ffffff; --ink: #1a1a1a; --muted: #5f6368; --red: #b3261e; --line: #dadce0; }
+@media (prefers-color-scheme: dark) { :root { --bg: #121212; --ink: #e8eaed; --muted: #9aa0a6; --red: #f2b8b5; --line: #3c4043; } }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.st { max-width: 560px; margin: 18vh auto 0; padding: 0 16px; }
+.st-line { font-size: 16px; margin: 0 0 8px; }
+.st-why { color: var(--muted); margin: 0 0 16px; }
+.st.refused .st-line { color: var(--red); font-weight: 600; }
+.st-go { font: inherit; padding: 8px 14px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--ink); cursor: pointer; }
+.st-go:hover { background: var(--line); }
