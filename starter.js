@@ -35,8 +35,20 @@
       worker.postMessage('prepare', [ch.port2]);
     });
   }
+  // An account link (the email check's ?check=, a confirmation's ?verify=, a reset's ?reset=; 2026-12-11) is carried on
+  // to the app, which takes it off the address at once; nothing else of the address is.
+  const LINK_KEYS = ['check', 'verify', 'reset', 'enrol'];          // enrol: the admin site's set-up link (item 9)
+  function linkPart() {
+    let q;
+    try { q = new URLSearchParams(location.search || ''); } catch (e) { return ''; }
+    for (const k of LINK_KEYS) {
+      const v = q.get(k);
+      if (v && /^[A-Za-z0-9_-]{16,128}$/.test(v)) return '?' + k + '=' + v;
+    }
+    return '';
+  }
   function open(r) {
-    location.replace('/app/' + r.entry);
+    location.replace('/app/' + r.entry + linkPart());
   }
   say('Checking ' + (CFG.title || 'MagusFolio') + ' before it starts...');
   navigator.serviceWorker.register(policy.createScriptURL('worker.js'), {scope: '/'})

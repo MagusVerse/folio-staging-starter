@@ -30,12 +30,17 @@ const TYPES = {html: 'text/html; charset=utf-8', js: 'text/javascript; charset=u
   map: 'application/json'};
 // The app's pages' policy where the release brings none of its own; a worker's script gets the app's workers' policy,
 // and a file reader's worker the locked one (no network, nothing but itself: VC-02, Z4), as the local server gives them.
+// The page's policy names the app's one Trusted Types policy, as the local server's does (FOLIO-17 item 1, part 7), and the
+// picture reader's worker gets its own: its engine compiles, and it reads its language data from this origin alone
+// (OCR_CSP; the owner's named exception to Z4's no network, 2026-12-10). A test holds these equal to the local server's.
 const APP_CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; " +
   "connect-src 'self' " + (CFG && CFG.api || '') + "; worker-src 'self'; object-src 'none'; base-uri 'none'; " +
-  "form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'";
+  "form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types magusfolio";
 const WORKER_CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' " + (CFG && CFG.api || '') + "; object-src 'none'";
 const READER_CSP = "default-src 'none'; script-src 'self'";
+const OCR_CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'";
 const isReader = rel => rel.startsWith('workers/') || /pdf\.worker(\.min)?\.m?js$/.test(rel);
+const isOcr = rel => /^vendor\/fetched\/tesseract\.js\/[^/]+\/worker\.min\.js$/.test(rel);
 
 class Unreadable extends Error {}
 
@@ -73,6 +78,12 @@ function theChecker() {
   return checkerP;
 }
 const fromCode = path => fetch(CFG.code + path, {cache: 'no-store', credentials: 'omit', redirect: 'error', mode: 'cors', referrerPolicy: 'no-referrer'});
+// Plan code (2.18, the owner's yes of 2026-12-11): the files the signed list marks `gated` are never on the code origin.
+// Each is asked of the accounts API when the page asks for it, with the account's own cookie, checked against the signed
+// list like every other file, and never kept on the device: a sign-out or a change of plan leaves none behind.
+const fromApi = (n, rel) => fetch(CFG.api + '/api/account/plan-code/' + n + '/' + rel, {cache: 'no-store', credentials: 'include',
+  redirect: 'error', mode: 'cors', referrerPolicy: 'no-referrer'});
+const releaseInfo = new Map();          // release -> {files, gated, headers}: what its checked manifest says, this run
 const bytesOf = async r => { if (!r.ok) throw new Error('the code origin answered ' + r.status); return new Uint8Array(await r.arrayBuffer()); };
 const today = () => new Date().toISOString().slice(0, 10);
 const expired = st => !st || !st.expires || st.expires < today();
@@ -98,7 +109,7 @@ function answer(rel, bytes, headers) {
     'Referrer-Policy': 'no-referrer', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cache-Control': 'no-store'};
   const own = headers && headers.by_path[rel];
   if (ext === 'html') h['Content-Security-Policy'] = own || (headers && headers.csp) || APP_CSP;
-  else if (ext === 'js' || ext === 'mjs') h['Content-Security-Policy'] = own || (isReader(rel) ? READER_CSP : WORKER_CSP);
+  else if (ext === 'js' || ext === 'mjs') h['Content-Security-Policy'] = own || (isReader(rel) ? READER_CSP : isOcr(rel) ? OCR_CSP : WORKER_CSP);
   return new Response(bytes, {status: 200, headers: h});
 }
 
@@ -109,12 +120,17 @@ async function checkKept(C, st) {
   const man = MVCheck.manifest(C, {body, sigText: st.sig, keyText: CFG.public_key, keyId: CFG.key_id, target: CFG.target,
     seen: {highest: st.highest, digest: st.release === st.highest ? st.digest : null}});
   if (man.release !== st.release || man.digest !== st.digest) return null;
-  const cache = await caches.open('mv-release-' + man.release);
+  const cache = await caches.open('mv-release-' + man.release), gated = new Set(man.gated);
+  let headers = null;
   for (const [rel, f] of Object.entries(man.files)) {
+    if (gated.has(rel)) continue;                                // plan code: asked of the API, never kept
     const hit = await cache.match(new Request(appURL(rel)));
     if (!hit) return null;
-    MVCheck.file(C, rel, f, new Uint8Array(await hit.arrayBuffer()));
+    const b = new Uint8Array(await hit.arrayBuffer());
+    MVCheck.file(C, rel, f, b);
+    if (rel === 'starter-headers.json') headers = headersOf(b);
   }
+  releaseInfo.set(man.release, {files: man.files, gated, headers});
   return Object.assign({}, st, {expires: man.expires});
 }
 
@@ -127,7 +143,7 @@ async function fetchRelease(C, st, kept) {
   if (kept && man.release === kept.release && man.digest === kept.digest) return kept;
   const name = 'mv-release-' + man.release, base = '/r/' + man.release + '/';
   await caches.delete(name);
-  const cache = await caches.open(name), rels = Object.keys(man.files);
+  const cache = await caches.open(name), gated = new Set(man.gated), rels = Object.keys(man.files).filter(r => !gated.has(r));
   let headers = null;
   try {
     if (rels.includes('starter-headers.json')) {
@@ -141,6 +157,7 @@ async function fetchRelease(C, st, kept) {
       await cache.put(new Request(appURL(rel)), answer(rel, b, headers));
     }
   } catch (e) { await caches.delete(name); throw e; }
+  releaseInfo.set(man.release, {files: man.files, gated, headers});
   return {highest: man.release, digest: man.digest, release: man.release, expires: man.expires, entry: CFG.entry,
     manifest: b64of(body), sig: sigText, previous: kept ? kept.release : null};
 }
@@ -210,7 +227,37 @@ self.addEventListener('fetch', e => {
     } else if (pageRelease.has(e.clientId) && await caches.has('mv-release-' + pageRelease.get(e.clientId))) {
       n = pageRelease.get(e.clientId);
     }
+    if (!releaseInfo.has(n) && st.release === n) {
+      try { await checkKept(await theChecker(), st); } catch (err) { /* not checked again: nothing gated is served */ }
+    }
+    const info = releaseInfo.get(n);
+    if (info && info.gated.has(rel)) return planFile(n, rel, info);
     const hit = await (await caches.open('mv-release-' + n)).match(new Request(appURL(rel)));
     return hit || new Response('', {status: 404});
   })());
+});
+
+// One file of plan code: from the API for the account signed in, checked against the signed list, never kept. Not the
+// account's plan (or signed out): the API's "not found", as the plan gate answers. A file that is not the one signed:
+// never run.
+async function planFile(n, rel, info) {
+  let r;
+  try { r = await fromApi(n, rel); } catch (err) { return new Response('', {status: 503}); }
+  if (!r.ok) return new Response('', {status: r.status === 401 || r.status === 404 ? r.status : 503});
+  const b = new Uint8Array(await r.arrayBuffer());
+  try { MVCheck.file(await theChecker(), rel, info.files[rel], b); }
+  catch (err) { return new Response('', {status: 502}); }
+  return answer(rel, b, info.headers);
+}
+
+// Security alerts by push (2.8, the owner 2026-12-10; signin/push.py): a wake-up carries nothing, so the notice is fixed
+// and says only that something changed - never what, where or from which device; the app's 30-day banner says the rest.
+const SECURITY_NOTICE = 'A security change on your MagusFolio account. Open MagusFolio to see it.';
+self.addEventListener('push', e => {
+  e.waitUntil(self.registration.showNotification('MagusFolio', {body: SECURITY_NOTICE, tag: 'mf-security', renotify: true}));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({type: 'window', includeUncontrolled: true})
+    .then(ws => (ws.length ? ws[0].focus() : self.clients.openWindow('/'))));
 });
