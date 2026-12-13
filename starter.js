@@ -5,7 +5,8 @@
 // keep the starter's storage, so the record of the highest release run is not cleared under storage pressure.
 'use strict';
 (function () {
-  const CFG = self.MV_CONFIG || {};
+  // Its name from its own page: the starter's host serves no settings (MV Security, 2026-12-13), and the worker keeps them.
+  const CFG = {title: document.title || 'MagusFolio'};
   const LIMIT_MS = 180000;            // a check that has not answered in three minutes is said, not waited on for ever
   const $ = id => document.getElementById(id);
   function say(line, detail) {
@@ -55,6 +56,8 @@
     .then(() => navigator.serviceWorker.ready)
     .then(reg => ask(reg.active))
     .then(r => {
+      // The key it checks releases with, said - for the owner to compare with the one given by another route.
+      if (r && /^[0-9A-F]{16}$/.test(r.keyId || '')) $('st-key').textContent = 'Signing key ' + r.keyId;
       if (!r || !r.ok) { refuse(r ? r.reason : 'The check did not answer.'); return; }
       if (!r.note) { open(r); return; }
       // The last good release, with something to say first: a new release that failed its check, or no check that
